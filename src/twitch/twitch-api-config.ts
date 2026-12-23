@@ -130,22 +130,6 @@ const HELIX_SPEC_SCOPES = [...new Set(HELIX_SPECS.flatMap((spec) => specScopes(s
 // list is unknown, so the mock provider has to claim a full set up front.
 const TWITCH_SCOPES = [...new Set([...CORE_SCOPES, ...HELIX_SPEC_SCOPES])].sort();
 
-// Twurple normally falls back to an app token for unscoped Helix calls.
-class PublicAuthProvider extends RefreshingAuthProvider {
-  constructor(clientId: string, private readonly userId: string) {
-    // Twurple 7 requires a string in its types, but omits undefined query parameters.
-    super({ clientId, clientSecret: undefined! });
-  }
-
-  override getAnyAccessToken() {
-    return super.getAnyAccessToken(this.userId);
-  }
-
-  override async getAppAccessToken(): Promise<never> {
-    throw new Error('This Twitch operation requires a Confidential app with a Client Secret');
-  }
-}
-
 module.exports = function (RED: NodeAPI) {
 
   const scopes = TWITCH_SCOPES.join(' ');
@@ -282,15 +266,24 @@ module.exports = function (RED: NodeAPI) {
       const { twitch_token, twitch_refresh_token, twitch_client_secret } = this.credentials;
       const { twitch_client_id, twitch_user_id } = this.config;
 
+      if (!twitch_client_id?.trim() || !twitch_client_secret?.trim()) {
+        this.updateStatus({
+          fill: 'red', shape: 'ring',
+          text: 'Enter a Confidential app’s Client ID and Client Secret, then log in and deploy.',
+        });
+        return;
+      }
+
       if ((!twitch_token && !twitch_refresh_token) || !twitch_user_id) {
         this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Waiting for Twitch login…' });
         return;
       }
 
       try {
-        const authProvider = twitch_client_secret
-          ? new RefreshingAuthProvider({ clientId: twitch_client_id, clientSecret: twitch_client_secret })
-          : new PublicAuthProvider(twitch_client_id, twitch_user_id);
+        const authProvider = new RefreshingAuthProvider({
+          clientId: twitch_client_id.trim(),
+          clientSecret: twitch_client_secret.trim(),
+        });
 
         const token = twitch_token ? JSON.parse(twitch_token) : {
           accessToken: '', refreshToken: twitch_refresh_token, expiresIn: 0, obtainmentTimestamp: 0,

@@ -38,10 +38,10 @@ RED.nodes.registerType('twitch-api-config', {
     }
 
     $('#node-config-btn-twitch-auth').click(function () {
-      const clientId = $('#node-config-input-twitch_client_id').val();
+      const clientId = $('#node-config-input-twitch_client_id').val().trim();
 
-      if (!clientId) {
-        RED.notify('Please enter a Client ID first.', 'error');
+      if (!clientId || !$('#node-config-input-twitch_client_secret').val().trim()) {
+        RED.notify('Enter the Client ID and Client Secret of a Confidential Twitch app first.', 'error');
         return;
       }
 
@@ -173,10 +173,9 @@ RED.nodes.registerType('twitch-api-config', {
   <div class="twitch-api-config-form">
 
     <p class="red-ui-help">
-      Create an app at
+      Create a <b>Confidential</b> app at
       <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>
-      and enter its Client ID. Leave Client Secret blank for a Public app.
-      On a server that can protect a secret, use a Confidential app and enter its Client Secret.
+      and enter both its Client ID and Client Secret.
       If the node reports a refresh token change, deploy before restarting to save it.
     </p>
 
@@ -231,7 +230,7 @@ RED.nodes.registerType('twitch-api-config', {
       <p class="red-ui-help">
         Points Twurple at a local <a href="https://github.com/twitchdev/twitch-cli" target="_blank">Twitch CLI</a>
         mock instead of Twitch, so events can be triggered offline. Fill in the
-        <b>port</b> and the normal Client ID / login above are ignored.
+        <b>port</b> to test without a Client Secret or Twitch login.
         Start the mock with <code>twitch mock-api start</code> and
         <code>twitch event websocket start-server</code> behind a single port
         (Twurple sends Helix, subscription and WebSocket traffic to one port).

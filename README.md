@@ -11,13 +11,13 @@ Not officially endorsed by Twitch
 
 ## Connect a Twitch account
 
-1. Register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use `http://localhost:3000` as the redirect URL.
-2. Enter the Client ID in the Node-RED Twitch account. On a server where you can protect a secret, choose a **Confidential** app and enter its Client Secret. App-only API operations require this. For a **Public** app, leave Client Secret blank.
+1. Register a **Confidential** app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use `http://localhost:3000` as the redirect URL.
+2. Enter the app’s **Client ID** and **Client Secret** in the Node-RED Twitch account.
 3. Select **Login with Twitch**, approve the code on Twitch, save the account and deploy.
 
-**Deploy before restarting if the node reports a refresh token change.** Node-RED updates password credentials in memory and writes them to disk on deploy. Restarting first may require another login.
+**Upgrading from a Public app?** Replace the Client ID with the one from a Confidential app, enter its secret, and log in again before deploying. Local mock mode still works without Twitch credentials.
 
-[Public device-login refresh tokens](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#device-code-grant-flow) are single-use. [Confidential refresh tokens](https://dev.twitch.tv/docs/authentication/refresh-tokens/) have no scheduled expiry, but Twitch can still return a replacement. A client secret does not save that replacement.
+**Deploy before restarting if the node reports a refresh token change.** [Twitch may replace refresh tokens](https://dev.twitch.tv/docs/authentication/refresh-tokens/). Node-RED updates password credentials in memory and writes them to disk on deploy. Restarting first may require another login.
 
 ## Credits
 

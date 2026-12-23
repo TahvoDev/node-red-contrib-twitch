@@ -3,10 +3,12 @@
 const assert = require('node:assert/strict')
 
 // Exercise Twurple's request serialization and refresh events without calling Twitch.
+let requests = 0
 const refreshes = []
 const warnings = []
 let nextRefreshToken = 'rotated'
 require('@d-fischer/cross-fetch').default = async (url) => {
+  requests++
   const { pathname, searchParams } = new URL(url)
   if (pathname === '/oauth2/validate') {
     return Response.json({ client_id: 'app', user_id: '42', scopes: ['chat:read'] })
@@ -51,15 +53,30 @@ async function test() {
   credentials = { twitch_token: JSON.stringify({
     accessToken: 'initial', refreshToken: 'first', expiresIn: 3600, obtainmentTimestamp: Date.now(),
   }) }
+  for (const secret of [undefined, '', '   ']) {
+    credentials.twitch_client_secret = secret
+    const node = new Config({ id: 'config', twitch_client_id: 'app', twitch_user_id: '42' })
+    await node.initAuth()
+    assert.equal(node.getAuthProvider(), undefined)
+    assert.equal(node.currentStatus.fill, 'red')
+    assert.match(node.currentStatus.text, /Confidential.*Client Secret/)
+    assert.equal(requests, 0)
+  }
+
+  const mock = new Config({ id: 'config', twitch_mock_server_port: '8080', twitch_mock_user_id: '42' })
+  await mock.initAuth()
+  assert.equal(mock.authReady, true)
+  assert.equal(requests, 0)
+
+  credentials.twitch_client_secret = 'secret'
   const provider = await connect()
-  assert.equal((await provider.getAnyAccessToken()).accessToken, 'initial')
+  assert.equal((await provider.getAccessTokenForUser('42')).accessToken, 'initial')
   assert.equal(refreshes.length, 0)
-  await assert.rejects(provider.getAppAccessToken(), /Confidential/)
   await provider.refreshAccessTokenForUser('42')
-  assert.equal(refreshes[0].has('client_secret'), false)
+  assert.equal(refreshes[0].get('client_secret'), 'secret')
   assert.equal(refreshes[0].get('refresh_token'), 'first')
   assert.equal(JSON.parse(credentials.twitch_token).refreshToken, 'rotated')
-  assert.equal((await (await connect()).getAnyAccessToken()).accessToken, 'renewed')
+  assert.equal((await (await connect()).getAccessTokenForUser('42')).accessToken, 'renewed')
   assert.equal(refreshes.length, 1)
   assert.deepEqual(warnings, ['Twitch refresh token changed. Deploy before restarting Node-RED to save it.'])
   nextRefreshToken = 'second'
