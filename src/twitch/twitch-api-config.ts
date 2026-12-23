@@ -74,9 +74,8 @@ type TwitchApiConfigProps = {
 };
 
 type TwitchApiCredentials = {
-  twitch_client_secret?: string;
-  twitch_token?: string;
-  twitch_refresh_token?: string; // Older configurations saved only the refresh token.
+  twitch_client_secret: string;
+  twitch_refresh_token: string;
 };
 
 type Status = {
@@ -129,22 +128,6 @@ const HELIX_SPEC_SCOPES = [...new Set(HELIX_SPECS.flatMap((spec) => specScopes(s
 // token it is given and falls back to the real validate endpoint when the scope
 // list is unknown, so the mock provider has to claim a full set up front.
 const TWITCH_SCOPES = [...new Set([...CORE_SCOPES, ...HELIX_SPEC_SCOPES])].sort();
-
-// Twurple normally falls back to an app token for unscoped Helix calls.
-class PublicAuthProvider extends RefreshingAuthProvider {
-  constructor(clientId: string, private readonly userId: string) {
-    // Twurple 7 requires a string in its types, but omits undefined query parameters.
-    super({ clientId, clientSecret: undefined! });
-  }
-
-  override getAnyAccessToken() {
-    return super.getAnyAccessToken(this.userId);
-  }
-
-  override async getAppAccessToken(): Promise<never> {
-    throw new Error('This Twitch operation requires a Confidential app with a Client Secret');
-  }
-}
 
 module.exports = function (RED: NodeAPI) {
 
@@ -203,12 +186,7 @@ module.exports = function (RED: NodeAPI) {
       }
       const user = await fetchTwitchUser(data.access_token, client_id);
       res.set('Cache-Control', 'no-store').json({
-        token: {
-          accessToken: data.access_token,
-          refreshToken: data.refresh_token,
-          expiresIn: data.expires_in,
-          obtainmentTimestamp: Date.now(),
-        },
+        refresh_token: data.refresh_token,
         twitch_user_id: user.id,
         twitch_user_login: user.login,
       });
@@ -279,49 +257,55 @@ module.exports = function (RED: NodeAPI) {
         return;
       }
 
-      const { twitch_token, twitch_refresh_token, twitch_client_secret } = this.credentials;
-      const { twitch_client_id, twitch_user_id } = this.config;
+      const { twitch_refresh_token, twitch_client_secret } = this.credentials ?? {};
 
-      if ((!twitch_token && !twitch_refresh_token) || !twitch_user_id) {
+      if (!twitch_client_secret?.trim() || !twitch_refresh_token || !this.config.twitch_user_id) {
         this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Waiting for Twitch login…' });
         return;
       }
 
       try {
-        const authProvider = twitch_client_secret
-          ? new RefreshingAuthProvider({ clientId: twitch_client_id, clientSecret: twitch_client_secret })
-          : new PublicAuthProvider(twitch_client_id, twitch_user_id);
+        const authProvider = new RefreshingAuthProvider({
+          clientId: this.config.twitch_client_id,
+          clientSecret: twitch_client_secret,
+        });
 
-        // Register before addUserForToken, which can refresh during startup.
-        authProvider.onRefresh((userId, token) => {
-          if (userId !== twitch_user_id || !token.refreshToken) return;
+        // Twurple can refresh during addUserForToken. Node-RED saves credentials on deploy.
+        authProvider.onRefresh((userId, { refreshToken }) => {
+          if (userId !== this.config.twitch_user_id || !refreshToken) return;
+          const previous = this.credentials.twitch_refresh_token;
+          if (refreshToken === previous) return;
           const saved = RED.nodes.getCredentials(this.config.id) as TwitchApiCredentials;
-          if (!saved || saved.twitch_token !== this.credentials.twitch_token) return;
-          const updated = { ...saved, twitch_token: JSON.stringify(token) };
-          delete updated.twitch_refresh_token;
-          this.credentials = { ...this.credentials, twitch_token: updated.twitch_token };
-          RED.nodes.addCredentials(this.config.id, updated).catch(() => this.error('Could not save Twitch credentials'));
+          if (saved?.twitch_refresh_token !== previous) return; // Replaced by a new login.
+          this.credentials.twitch_refresh_token = refreshToken;
+          RED.nodes.addCredentials(this.config.id, { ...saved, twitch_refresh_token: refreshToken })
+            .catch(() => this.error('Could not save Twitch credentials'));
         });
 
         authProvider.onRefreshFailure(() => {
           this.authReady = false;
           this.authProvider = undefined;
           this.apiClient = undefined;
-          this.updateStatus({ fill: 'red', shape: 'ring', text: 'Token refresh failed — re-authenticate' });
+          this.updateStatus({ fill: 'red', shape: 'ring', text: 'Log in to Twitch again' });
         });
 
-        const token = twitch_token ? JSON.parse(twitch_token) : {
-          accessToken: '', refreshToken: twitch_refresh_token, expiresIn: 0, obtainmentTimestamp: 0,
-        };
-        const userId = await authProvider.addUserForToken(token, [twitch_user_id]);
-        if (userId !== twitch_user_id) throw new Error('Twitch account changed. Log in again and deploy.');
+        const userId = await authProvider.addUserForToken(
+          {
+            accessToken: '',
+            refreshToken: twitch_refresh_token,
+            expiresIn: 0,
+            obtainmentTimestamp: 0,
+          },
+          [this.config.twitch_user_id]
+        );
 
+        if (userId !== this.config.twitch_user_id) throw new Error('Twitch account changed. Log in again.');
         this.userId = userId;
         this.authProvider = authProvider;
         this.apiClient = new ApiClient({ authProvider });
         this.authReady = true;
         this.log('Auth ready');
-        this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Authenticated, subscribing…' });
+        this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Subscribing…' });
       } catch (e: any) {
         this.updateStatus({ fill: 'red', shape: 'ring', text: `Auth failed: ${safeErrorMessage(e)}` });
         throw e;
@@ -386,7 +370,7 @@ module.exports = function (RED: NodeAPI) {
       };
 
       // Yellow until the subscription succeeds: only the dot below means connected.
-      this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Authenticated, subscribing…' });
+      this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Subscribing…' });
       await this.eventsubService.start();
       this.updateStatus({
         fill: 'green',
@@ -465,7 +449,6 @@ module.exports = function (RED: NodeAPI) {
   RED.nodes.registerType('twitch-api-config', TwitchApiConfig as any, {
     credentials: {
       twitch_client_secret: { type: 'password' },
-      twitch_token: { type: 'password' },
       twitch_refresh_token: { type: 'password' },
     },
   });

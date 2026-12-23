@@ -12,7 +12,7 @@ RED.nodes.registerType('twitch-api-config', {
   },
   credentials: {
     twitch_client_secret: { type: 'password' },
-    twitch_token: { type: 'password' },
+    twitch_refresh_token: { type: 'password' },
   },
   inputs: 0,
   outputs: 0,
@@ -38,10 +38,10 @@ RED.nodes.registerType('twitch-api-config', {
     }
 
     $('#node-config-btn-twitch-auth').click(function () {
-      const clientId = $('#node-config-input-twitch_client_id').val();
+      const clientId = $('#node-config-input-twitch_client_id').val().trim();
 
-      if (!clientId) {
-        RED.notify('Please enter a Client ID first.', 'error');
+      if (!clientId || !$('#node-config-input-twitch_client_secret').val().trim()) {
+        RED.notify('Enter the Client ID and Client Secret.', 'error');
         return;
       }
 
@@ -54,16 +54,15 @@ RED.nodes.registerType('twitch-api-config', {
           $('#auth-step-verify').show();
 
           $('#twitch-auth-link')
-            .attr('href', resp.verification_uri)
-            .text(resp.verification_uri);
+            .attr('href', resp.verification_uri);
 
           $('#twitch-user-code').text(resp.user_code);
 
-          setAuthStatus('Waiting for Twitch authorization…', 'auth-wait');
+          setAuthStatus('Waiting for approval…', 'auth-wait');
           startPolling(clientId, resp.device_code, resp.interval);
         },
-        error: function (xhr) {
-          RED.notify('Auth start failed: ' + xhr.responseText, 'error');
+        error: function () {
+          setAuthStatus('Could not start login', 'auth-err');
         },
       });
     });
@@ -76,29 +75,24 @@ RED.nodes.registerType('twitch-api-config', {
           type: 'POST',
           data: { client_id: clientId, device_code: deviceCode },
           success: function (resp) {
-            if (resp.token && resp.token.refreshToken) {
+            if (resp.refresh_token) {
               stopPolling();
 
-              $('#node-config-input-twitch_token').val(JSON.stringify(resp.token));
+              $('#node-config-input-twitch_refresh_token').val(resp.refresh_token);
               $('#node-config-input-twitch_user_id').val(resp.twitch_user_id);
               $('#node-config-input-twitch_user_login').val(resp.twitch_user_login);
 
-              setAuthStatus(
-                // The token is in the form and the runtime has not run with it yet,
-                // so this is not the green connected state. Deploy to connect.
-                'Authorized — deploy to connect',
-                'auth-wait'
-              );
+              setAuthStatus('Deploy to connect', 'auth-wait');
 
               $('#auth-step-verify').hide();
               $('#auth-step-login').show();
             }
           },
           error: function (xhr) {
-            const err = JSON.parse(xhr.responseText || '{}');
+            const err = xhr.responseJSON || {};
             if (err.message !== 'authorization_pending' && err.message !== 'slow_down') {
               stopPolling();
-              setAuthStatus('Authentication failed', 'auth-err');
+              setAuthStatus('Login failed', 'auth-err');
               $('#auth-step-verify').hide();
               $('#auth-step-login').show();
             }
@@ -124,59 +118,52 @@ RED.nodes.registerType('twitch-api-config', {
 </script>
 
 <style>
-  .red-ui-editor .form-row label, .red-ui-editor-dialog .form-row label {
+  .twitch-api-config-form .form-row label {
     width: 130px;
   }
   .twitch-api-config-form a {
-    color: #55aaea;
+    color: inherit;
     text-decoration: underline;
   }
-  .twitch-api-config-form a:hover {
-    text-decoration: underline;
-  }
-  .auth-box {
-    background: #f3f3f3;
-    border: 1px solid #dcdcdc;
-    padding: 10px;
-    border-radius: 4px;
-    margin-bottom: 10px;
+  .twitch-api-config-form .auth-box {
     text-align: center;
-  }
-  .code-display {
-    font-family: monospace;
-    font-size: 1.5em;
-    font-weight: bold;
-    color: #9146FF;
-    margin: 10px 0;
-    display: block;
-    letter-spacing: 2px;
-  }
-  .auth-status {
-    margin: 10px auto 0;
-    font-weight: bold;
-    /* A Twurple error carries a full URL; cap the line width so it wraps to a
-       compact block instead of one wide line, and cap the height to scroll. */
-    max-width: 32em;
+    padding: 12px 0;
+    border-block: 1px solid var(--red-ui-primary-border-color, currentColor);
     overflow-wrap: anywhere;
-    word-break: break-word;
+  }
+  #twitch-user-code {
+    font: bold 1.5em monospace;
+    letter-spacing: 2px;
+    user-select: all;
+  }
+  #twitch-auth-status {
+    margin: 8px auto 0;
+    max-width: 32em;
     max-height: 6.5em;
     overflow-y: auto;
   }
-  .auth-ok { color: #2ca02c; }
-  .auth-err { color: #c00; }
-  .auth-warn { color: #666; }
-  .auth-wait { color: #ff7f0e; }
-  .auth-info { color: #1f77b4; }
+  #twitch-auth-status::before {
+    content: '';
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--twitch-status, currentColor);
+  }
+  #twitch-auth-status.auth-ok { --twitch-status: var(--red-ui-node-status-colors-green, green); }
+  #twitch-auth-status.auth-err { --twitch-status: var(--red-ui-node-status-colors-red, red); }
+  #twitch-auth-status.auth-warn { --twitch-status: var(--red-ui-node-status-colors-grey, grey); }
+  #twitch-auth-status.auth-wait { --twitch-status: var(--red-ui-node-status-colors-yellow, orange); }
+  #twitch-auth-status.auth-info { --twitch-status: var(--red-ui-node-status-colors-blue, blue); }
 </style>
 
 <script type="text/html" data-template-name="twitch-api-config">
   <div class="twitch-api-config-form">
 
     <p class="red-ui-help">
-      Create an app at
-      <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>
-      and enter its Client ID. Leave Client Secret blank for a Public app.
-      For a Confidential app, enter its Client Secret.
+      Create a <b>Confidential</b> app in the
+      <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">Twitch Developer Console</a>.
     </p>
 
     <div class="form-row">
@@ -198,39 +185,30 @@ RED.nodes.registerType('twitch-api-config', {
       <input type="password" id="node-config-input-twitch_client_secret">
     </div>
 
-    <hr>
-
-    <div class="auth-box">
+    <div class="form-row auth-box">
       <div id="auth-step-login">
-        <a class="red-ui-button" id="node-config-btn-twitch-auth">
-          <i class="fa fa-twitch"></i> Login with Twitch
-        </a>
+        <button type="button" class="red-ui-button" id="node-config-btn-twitch-auth">
+          <i class="fa fa-twitch" aria-hidden="true"></i> Log in with Twitch
+        </button>
       </div>
-
       <div id="auth-step-verify" style="display:none;">
-        <p>Open: <a id="twitch-auth-link" target="_blank">Twitch activation page</a></p>
-        <p>Enter code:</p>
-        <div id="twitch-user-code" class="code-display">----</div>
-        <p><i class="fa fa-spinner fa-spin"></i> Waiting for approval…</p>
+        <p>Enter this code on <a id="twitch-auth-link" target="_blank" rel="noopener">Twitch</a></p>
+        <div id="twitch-user-code"></div>
       </div>
-
-      <!-- Outside both steps: the device flow hides the login step while it waits
-           for approval, and "Waiting for Twitch authorization…" is the message the
-           user needs to see while that is happening. -->
-      <div id="twitch-auth-status" class="auth-status">Not connected</div>
+      <div id="twitch-auth-status" role="status">Not connected</div>
     </div>
 
     <input type="hidden" id="node-config-input-twitch_user_id">
     <input type="hidden" id="node-config-input-twitch_user_login">
 
-    <input type="hidden" id="node-config-input-twitch_token">
+    <input type="hidden" id="node-config-input-twitch_refresh_token">
 
     <details style="margin-top:10px;">
       <summary>Mock server (local testing)</summary>
       <p class="red-ui-help">
         Points Twurple at a local <a href="https://github.com/twitchdev/twitch-cli" target="_blank">Twitch CLI</a>
         mock instead of Twitch, so events can be triggered offline. Fill in the
-        <b>port</b> and the normal Client ID / login above are ignored.
+        <b>port</b> to test without a Client Secret or Twitch login.
         Start the mock with <code>twitch mock-api start</code> and
         <code>twitch event websocket start-server</code> behind a single port
         (Twurple sends Helix, subscription and WebSocket traffic to one port).

@@ -11,11 +11,11 @@ Not officially endorsed by Twitch
 
 ## Connect a Twitch account
 
-1. Register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use a **Public** app with `http://localhost:3000` as the redirect URL.
-2. Enter the Client ID in the Node-RED Twitch account. Leave Client Secret blank for a Public app. For a **Confidential** app, enter the secret too. App-only API operations require a Confidential app.
-3. Select **Login with Twitch**, approve the code on Twitch, save the account and deploy.
+1. Register a **Confidential** app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use `http://localhost:3000` as the redirect URL.
+2. Enter the app’s **Client ID** and **Client Secret** in the Node-RED Twitch account.
+3. Select **Log in with Twitch**, approve the code on Twitch, save the account and deploy.
 
-Node-RED stores the tokens as password credentials. It writes refreshed credentials to disk on the next deploy. [Twitch public refresh tokens are single-use](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#device-code-grant-flow), so restarting after a refresh but before deploying may require another login.
+Node-RED saves the client secret and refresh token on deploy. If Twitch changes the token and you restart before deploying, you may need to log in again.
 
 ## Credits
 
