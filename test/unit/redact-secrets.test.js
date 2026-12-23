@@ -111,6 +111,7 @@ assert.ok(!/SECRET/.test(dollarCopy.stack || ''), 'a $& in the message re-inject
 const published = []
 const captured = {}
 const RED = {
+  auth: { needsPermission: () => () => {} },
   httpAdmin: { get() {}, post() {} },
   settings: {},
   nodes: {

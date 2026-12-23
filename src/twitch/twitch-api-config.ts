@@ -3,6 +3,8 @@ import { RefreshingAuthProvider, type AuthProvider } from '@twurple/auth';
 import { ApiClient } from '@twurple/api';
 import { TwitchEventsubService } from './eventsub/twitch-eventsub-service';
 import { MockAuthProvider } from './mock-auth-provider';
+import { PublicAuthProvider } from './public-auth-provider';
+import { PublicTokenStore } from './public-token-store';
 import { HELIX_SPECS } from './helix/specs';
 import {
   effectiveFields,
@@ -74,7 +76,7 @@ type TwitchApiConfigProps = {
 };
 
 type TwitchApiCredentials = {
-  twitch_client_secret: string;
+  twitch_client_secret?: string;
   twitch_refresh_token: string;
 };
 
@@ -131,7 +133,7 @@ const MOCK_SCOPES = [...new Set([...CORE_SCOPES, ...HELIX_SPEC_SCOPES])].sort();
 
 module.exports = function (RED: NodeAPI) {
 
-  // Every scope a user could need, for the editor's Login with Twitch button.
+  // Expose the scopes requested by device login for the palette.
   RED.httpAdmin.get('/twitch-eventsub/helix/scopes', (_req: any, res: any) => {
     res.json({ scopes: MOCK_SCOPES });
   });
@@ -148,18 +150,20 @@ module.exports = function (RED: NodeAPI) {
 
   // --- Auth endpoints for Device Code Flow ---
 
-  RED.httpAdmin.post('/twitch-eventsub/auth/device', async (req: any, res: any) => {
-    const { client_id, scopes } = req.body;
-    if (!client_id || !scopes) {
-      res.status(400).json({ error: 'Missing client_id or scopes' });
+  const editFlows = RED.auth.needsPermission('flows.write');
+  RED.httpAdmin.post('/twitch-eventsub/auth/device', editFlows, async (req: any, res: any) => {
+    const { client_id } = req.body ?? {};
+    if (typeof client_id !== 'string' || !client_id) {
+      res.status(400).json({ error: 'Missing client_id' });
       return;
     }
     try {
-      const params = new URLSearchParams({ client_id, scopes });
+      const params = new URLSearchParams({ client_id, scopes: MOCK_SCOPES.join(' ') });
       const response = await fetch('https://id.twitch.tv/oauth2/device', {
         method: 'POST',
         body: params,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: AbortSignal.timeout(15_000),
       });
       res.status(response.status).json(await response.json());
     } catch (error) {
@@ -167,18 +171,24 @@ module.exports = function (RED: NodeAPI) {
     }
   });
 
-  RED.httpAdmin.post('/twitch-eventsub/auth/token', async (req: any, res: any) => {
-    const { client_id, device_code } = req.body;
+  RED.httpAdmin.post('/twitch-eventsub/auth/token', editFlows, async (req: any, res: any) => {
+    const { client_id, device_code } = req.body ?? {};
+    if (typeof client_id !== 'string' || !client_id || typeof device_code !== 'string' || !device_code) {
+      res.status(400).json({ error: 'Missing client_id or device_code' });
+      return;
+    }
     try {
       const params = new URLSearchParams({
         client_id,
         device_code,
+        scopes: MOCK_SCOPES.join(' '),
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       });
       const response = await fetch('https://id.twitch.tv/oauth2/token', {
         method: 'POST',
         body: params,
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        signal: AbortSignal.timeout(15_000),
       });
       const data = await response.json();
       if (!response.ok) {
@@ -186,7 +196,11 @@ module.exports = function (RED: NodeAPI) {
         return;
       }
       const user = await fetchTwitchUser(data.access_token, client_id);
-      res.json({ ...data, twitch_user_id: user.id, twitch_user_login: user.login });
+      res.set('Cache-Control', 'no-store').json({
+        refresh_token: data.refresh_token,
+        twitch_user_id: user.id,
+        twitch_user_login: user.login,
+      });
     } catch (error) {
       res.status(500).json({ error: safeErrorMessage(error) });
     }
@@ -198,6 +212,7 @@ module.exports = function (RED: NodeAPI) {
         Authorization: `Bearer ${accessToken}`,
         'Client-Id': clientId,
       },
+      signal: AbortSignal.timeout(15_000),
     });
     const json = await res.json();
     if (!res.ok || !json.data?.length) throw new Error('Failed to fetch Twitch user');
@@ -225,19 +240,29 @@ module.exports = function (RED: NodeAPI) {
     mockServerPort?: number;
 
     private authInitPromise?: Promise<void>;
+    private publicAuthProvider?: PublicAuthProvider;
+    private closing = false;
 
     constructor(config: TwitchApiConfigProps) {
       RED.nodes.createNode(this as any, config as any);
       this.config = config;
       this.credentials = RED.nodes.getCredentials(config.id) as TwitchApiCredentials;
 
-      this.on('close', (done: () => void) => {
-        this.takedown().then(done);
+      this.on('close', (removed: boolean, done: () => void) => {
+        this.closing = true;
+        this.takedown()
+          .then(() => {
+            if (removed && RED.settings.userDir) {
+              PublicTokenStore.remove(RED.settings.userDir, config.id);
+            }
+          })
+          .catch((error) => this.warn(safeErrorMessage(error)))
+          .finally(done);
       });
     }
 
     async initAuth(): Promise<void> {
-      if (this.authReady) return;
+      if (this.authReady || this.closing) return;
       if (this.authInitPromise) return this.authInitPromise;
 
       this.authInitPromise = this._doAuth().finally(() => {
@@ -257,44 +282,63 @@ module.exports = function (RED: NodeAPI) {
 
       const { twitch_refresh_token, twitch_client_secret } = this.credentials ?? {};
 
-      if (!twitch_refresh_token || !this.config.twitch_user_id) {
+      const { twitch_client_id, twitch_user_id } = this.config;
+      if (!twitch_client_id || !twitch_refresh_token || !twitch_user_id) {
         this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Waiting for Twitch login…' });
         return;
       }
 
       try {
-        const authProvider = new RefreshingAuthProvider({
-          clientId: this.config.twitch_client_id,
-          clientSecret: twitch_client_secret,
-        });
+        const authProvider = twitch_client_secret
+          ? await this.initConfidentialAuth(twitch_client_id, twitch_client_secret, twitch_refresh_token, twitch_user_id)
+          : await this.initPublicAuth(twitch_client_id, twitch_refresh_token, twitch_user_id);
 
-        authProvider.onRefreshFailure(() => {
-          this.authReady = false;
-          this.authProvider = undefined;
-          this.apiClient = undefined;
-          this.updateStatus({ fill: 'red', shape: 'ring', text: 'Token refresh failed — re-authenticate' });
-        });
-
-        await authProvider.addUserForToken(
-          {
-            accessToken: '',
-            refreshToken: twitch_refresh_token,
-            expiresIn: 0,
-            obtainmentTimestamp: 0,
-          },
-          [this.config.twitch_user_id]
-        );
-
-        this.userId = this.config.twitch_user_id;
+        if (this.closing) return;
+        this.userId = twitch_user_id;
         this.authProvider = authProvider;
         this.apiClient = new ApiClient({ authProvider });
         this.authReady = true;
         this.log('Auth ready');
         this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Authenticated, subscribing…' });
       } catch (e: any) {
-        this.updateStatus({ fill: 'red', shape: 'ring', text: `Auth failed: ${safeErrorMessage(e)}` });
+        if (!this.closing) {
+          this.updateStatus({ fill: 'red', shape: 'ring', text: `Auth failed: ${safeErrorMessage(e)}` });
+        }
         throw e;
       }
+    }
+
+    private async initConfidentialAuth(clientId: string, clientSecret: string, refreshToken: string, userId: string) {
+      const provider = new RefreshingAuthProvider({ clientId, clientSecret });
+      provider.onRefreshFailure(() => this.invalidateAuth('Token refresh failed. Log in again and deploy.'));
+      await provider.addUserForToken(
+        { accessToken: '', refreshToken, expiresIn: 0, obtainmentTimestamp: 0 },
+        [userId]
+      );
+      return provider;
+    }
+
+    private async initPublicAuth(clientId: string, seed: string, userId: string) {
+      if (!this.publicAuthProvider) {
+        const userDir = RED.settings.userDir;
+        if (!userDir) throw new Error('Node-RED user directory is unavailable');
+        const store = new PublicTokenStore(userDir, this.config.id, clientId, userId, seed);
+        this.publicAuthProvider = new PublicAuthProvider(
+          clientId, userId, store.read() ?? seed,
+          (token) => store.save(token),
+          (error) => this.invalidateAuth(error.message),
+          (error) => this.warn(safeErrorMessage(error))
+        );
+      }
+      await this.publicAuthProvider.start();
+      return this.publicAuthProvider;
+    }
+
+    private invalidateAuth(text: string) {
+      this.authReady = false;
+      this.authProvider = undefined;
+      this.apiClient = undefined;
+      this.updateStatus({ fill: 'red', shape: 'ring', text });
     }
 
     private parseMockServerPort(): number | undefined {
@@ -340,7 +384,7 @@ module.exports = function (RED: NodeAPI) {
     }
 
     async initEventsub(): Promise<void> {
-      if (this.eventsubService || !this.apiClient || !this.userId) return;
+      if (this.closing || this.eventsubService || !this.apiClient || !this.userId) return;
 
       this.eventsubService = new TwitchEventsubService(
         this,
@@ -380,14 +424,22 @@ module.exports = function (RED: NodeAPI) {
     }
 
     async takedown() {
+      try {
+        await this.publicAuthProvider?.stop();
+      } finally {
+        await this.stopEventsub();
+        this.apiClient = undefined;
+        this.authProvider = undefined;
+        this.authReady = false;
+        this.updateStatus({ fill: 'grey', shape: 'ring', text: 'Disconnected' });
+      }
+    }
+
+    private async stopEventsub() {
       if (this.eventsubService) {
         await this.eventsubService.stop();
         this.eventsubService = undefined;
       }
-      this.apiClient = undefined;
-      this.authProvider = undefined;
-      this.authReady = false;
-      this.updateStatus({ fill: 'grey', shape: 'ring', text: 'Disconnected' });
     }
 
     /**
@@ -425,7 +477,7 @@ module.exports = function (RED: NodeAPI) {
       this.eventsubService?.removeSubscription(subscriptionType);
       delete this.nodeListeners[id];
       if (Object.keys(this.nodeListeners).length === 0) {
-        await this.takedown();
+        await this.stopEventsub();
       }
       done();
     }

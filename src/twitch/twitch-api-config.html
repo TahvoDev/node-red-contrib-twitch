@@ -3,7 +3,7 @@ RED.nodes.registerType('twitch-api-config', {
   category: 'config',
   defaults: {
     name: { value: '', required: true },
-    twitch_client_id: { required: false },
+    twitch_client_id: { value: '', required: false },
     twitch_user_id: { value: '' },
     twitch_user_login: { value: '' },
     twitch_mock_server_port: { value: '' },
@@ -20,110 +20,117 @@ RED.nodes.registerType('twitch-api-config', {
     return this.name;
   },
   oneditprepare: function () {
-    let pollInterval = null;
+    const clientIdInput = $('#node-config-input-twitch_client_id');
+    const secretInput = $('#node-config-input-twitch_client_secret');
+    let login = null;
+    let pollTimeout;
 
     function stopPolling() {
-      if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
+      clearTimeout(pollTimeout);
+      login = null;
+      clientIdInput.prop('disabled', false);
+      secretInput.prop('disabled', false);
+    }
+
+    function showLogin() {
+      stopPolling();
+      $('#auth-step-verify').hide();
+      $('#auth-step-login').show();
     }
 
     function setAuthStatus(text, state) {
-      const el = $('#twitch-auth-status');
-      el
+      $('#twitch-auth-status')
         .removeClass('auth-ok auth-warn auth-wait auth-err auth-info')
         .addClass(state || '')
         .text(text);
     }
 
     $('#node-config-btn-twitch-auth').click(function () {
-      const clientId = $('#node-config-input-twitch_client_id').val();
-
+      if (login) return;
+      const clientId = clientIdInput.val().trim();
       if (!clientId) {
         RED.notify('Please enter a Client ID first.', 'error');
         return;
       }
 
-      // The scopes come from the Helix specs at build time, so the login button
-      // always requests exactly what the palette's nodes need.
+      const attempt = { clientId };
+      login = attempt;
+      clientIdInput.prop('disabled', true);
+      secretInput.prop('disabled', true);
+      setAuthStatus('Requesting a Twitch activation code…', 'auth-wait');
       $.ajax({
-        url: 'twitch-eventsub/helix/scopes',
-        type: 'GET',
+        url: 'twitch-eventsub/auth/device',
+        type: 'POST',
+        data: { client_id: clientId },
         success: function (resp) {
-          startDeviceAuth(clientId, ((resp && resp.scopes) || []).join(' '));
+          if (login !== attempt) return;
+          if (!resp.device_code || !resp.verification_uri || !resp.expires_in) {
+            showLogin();
+            setAuthStatus('Twitch did not return an activation code.', 'auth-err');
+            return;
+          }
+          $('#auth-step-login').hide();
+          $('#auth-step-verify').show();
+          $('#twitch-auth-link').attr('href', resp.verification_uri).text(resp.verification_uri);
+          $('#twitch-user-code').text(resp.user_code);
+          setAuthStatus('Waiting for Twitch authorization…', 'auth-wait');
+          startPolling(attempt, resp);
         },
         error: function () {
-          startDeviceAuth(clientId, '');
+          if (login !== attempt) return;
+          showLogin();
+          setAuthStatus('Could not start Twitch login. Check the Client ID and try again.', 'auth-err');
         },
       });
     });
 
-    function startDeviceAuth(clientId, scopes) {
-      $.ajax({
-        url: 'twitch-eventsub/auth/device',
-        type: 'POST',
-        data: { client_id: clientId, scopes },
-        success: function (resp) {
-          $('#auth-step-login').hide();
-          $('#auth-step-verify').show();
-
-          $('#twitch-auth-link')
-            .attr('href', resp.verification_uri)
-            .text(resp.verification_uri);
-
-          $('#twitch-user-code').text(resp.user_code);
-
-          setAuthStatus('Waiting for Twitch authorization…', 'auth-wait');
-          startPolling(clientId, resp.device_code, resp.interval);
-        },
-        error: function (xhr) {
-          RED.notify('Auth start failed: ' + xhr.responseText, 'error');
-        },
-      });
-    }
-
-    function startPolling(clientId, deviceCode, intervalSeconds) {
-      stopPolling();
-      pollInterval = setInterval(function () {
+    function startPolling(attempt, device) {
+      let delay = (Number(device.interval) || 5) * 1000;
+      const expires = Date.now() + device.expires_in * 1000;
+      function schedule() {
+        pollTimeout = setTimeout(poll, Math.min(delay, Math.max(0, expires - Date.now())));
+      }
+      function poll() {
+        if (login !== attempt) return;
+        if (Date.now() >= expires) {
+          showLogin();
+          setAuthStatus('Twitch activation code expired. Log in again.', 'auth-err');
+          return;
+        }
         $.ajax({
           url: 'twitch-eventsub/auth/token',
           type: 'POST',
-          data: { client_id: clientId, device_code: deviceCode },
+          data: { client_id: attempt.clientId, device_code: device.device_code },
           success: function (resp) {
-            if (resp.refresh_token) {
-              stopPolling();
-
-              $('#node-config-input-twitch_refresh_token').val(resp.refresh_token);
-              $('#node-config-input-twitch_user_id').val(resp.twitch_user_id);
-              $('#node-config-input-twitch_user_login').val(resp.twitch_user_login);
-
-              setAuthStatus(
-                // The token is in the form and the runtime has not run with it yet,
-                // so this is not the green connected state. Deploy to connect.
-                'Authorized — deploy to connect',
-                'auth-wait'
-              );
-
-              $('#auth-step-verify').hide();
-              $('#auth-step-login').show();
+            if (login !== attempt) return;
+            showLogin();
+            if (!resp.refresh_token) {
+              setAuthStatus('Authentication failed', 'auth-err');
+              return;
             }
+            $('#node-config-input-twitch_refresh_token').val(resp.refresh_token);
+            $('#node-config-input-twitch_user_id').val(resp.twitch_user_id);
+            $('#node-config-input-twitch_user_login').val(resp.twitch_user_login);
+            clientIdInput.val(attempt.clientId);
+            setAuthStatus('Authorized — deploy to connect', 'auth-wait');
           },
           error: function (xhr) {
-            const err = JSON.parse(xhr.responseText || '{}');
-            if (err.message !== 'authorization_pending' && err.message !== 'slow_down') {
-              stopPolling();
-              setAuthStatus('Authentication failed', 'auth-err');
-              $('#auth-step-verify').hide();
-              $('#auth-step-login').show();
+            if (login !== attempt) return;
+            const message = xhr.responseJSON && xhr.responseJSON.message;
+            if (message === 'authorization_pending' || message === 'slow_down' || xhr.status === 429) {
+              if (message === 'slow_down' || xhr.status === 429) delay += 5000;
+              schedule();
+              return;
             }
+            showLogin();
+            setAuthStatus('Authentication failed', 'auth-err');
           },
         });
-      }, intervalSeconds * 1000 + 200);
+      }
+      schedule();
     }
 
-    $('#node-config-dialog-cancel').click(stopPolling);
-    $('#node-config-dialog-ok').click(stopPolling);
+    this.stopTwitchLogin = stopPolling;
 
     // The runtime's last published status, already stored and translated by the
     // editor's own status/# handler. No invented status from the saved fields:
@@ -134,6 +141,12 @@ RED.nodes.registerType('twitch-api-config', {
       s && s.text ? s.text : 'Not connected',
       (s && FILL_CLASS[s.fill]) || 'auth-warn'
     );
+  },
+  oneditsave: function () {
+    this.stopTwitchLogin();
+  },
+  oneditcancel: function () {
+    this.stopTwitchLogin();
   },
 });
 </script>
@@ -188,9 +201,9 @@ RED.nodes.registerType('twitch-api-config', {
   <div class="twitch-api-config-form">
 
     <p class="red-ui-help">
-      Create an app at
-      <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>
-      and paste its Client ID and Client Secret below.
+      Register a Public app in the
+      <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">Twitch Developer Console</a>
+      and enter its Client ID below. Leave Client Secret blank for Public apps.
     </p>
 
     <div class="form-row">
@@ -209,7 +222,7 @@ RED.nodes.registerType('twitch-api-config', {
       <label for="node-config-input-twitch_client_secret">
         <i class="fa fa-lock"></i> Client Secret
       </label>
-      <input type="password" id="node-config-input-twitch_client_secret">
+      <input type="password" id="node-config-input-twitch_client_secret" placeholder="Confidential apps only">
     </div>
 
     <hr>
@@ -222,7 +235,7 @@ RED.nodes.registerType('twitch-api-config', {
       </div>
 
       <div id="auth-step-verify" style="display:none;">
-        <p>Open: <a id="twitch-auth-link" target="_blank">Twitch activation page</a></p>
+        <p>Open: <a id="twitch-auth-link" target="_blank" rel="noopener">Twitch activation page</a></p>
         <p>Enter code:</p>
         <div id="twitch-user-code" class="code-display">----</div>
         <p><i class="fa fa-spinner fa-spin"></i> Waiting for approval…</p>

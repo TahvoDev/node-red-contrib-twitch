@@ -26,6 +26,7 @@ const editorDist = path.join(root, 'dist', 'twitch', 'twitch-api-config.html')
 const published = []
 const captured = {}
 const RED = {
+  auth: { needsPermission: () => () => {} },
   httpAdmin: { get() {}, post() {} },
   settings: {},
   nodes: {

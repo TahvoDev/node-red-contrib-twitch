@@ -55,6 +55,7 @@ assert.ok(TWITCH_SCOPES.size > 60, `the scope list looks truncated (${TWITCH_SCO
 // read it back off that endpoint rather than re-deriving it from the source.
 const routes = {}
 require(configDist)({
+  auth: { needsPermission: () => () => {} },
   httpAdmin: { get: (url, handler) => { routes[url] = handler }, post() {} },
   settings: {},
   nodes: { createNode() {}, getCredentials: () => ({}), registerType() {} },
