@@ -74,8 +74,9 @@ type TwitchApiConfigProps = {
 };
 
 type TwitchApiCredentials = {
-  twitch_client_secret: string;
-  twitch_refresh_token: string;
+  twitch_client_secret?: string;
+  twitch_token?: string;
+  twitch_refresh_token?: string; // Older configurations saved only the refresh token.
 };
 
 type Status = {
@@ -127,14 +128,27 @@ const HELIX_SPEC_SCOPES = [...new Set(HELIX_SPECS.flatMap((spec) => specScopes(s
 // A mock server never validates tokens, but Twurple checks the scopes on the
 // token it is given and falls back to the real validate endpoint when the scope
 // list is unknown, so the mock provider has to claim a full set up front.
-const MOCK_SCOPES = [...new Set([...CORE_SCOPES, ...HELIX_SPEC_SCOPES])].sort();
+const TWITCH_SCOPES = [...new Set([...CORE_SCOPES, ...HELIX_SPEC_SCOPES])].sort();
+
+// Twurple normally falls back to an app token for unscoped Helix calls.
+class PublicAuthProvider extends RefreshingAuthProvider {
+  constructor(clientId: string, private readonly userId: string) {
+    // Twurple 7 requires a string in its types, but omits undefined query parameters.
+    super({ clientId, clientSecret: undefined! });
+  }
+
+  override getAnyAccessToken() {
+    return super.getAnyAccessToken(this.userId);
+  }
+
+  override async getAppAccessToken(): Promise<never> {
+    throw new Error('This Twitch operation requires a Confidential app with a Client Secret');
+  }
+}
 
 module.exports = function (RED: NodeAPI) {
 
-  // Every scope a user could need, for the editor's Login with Twitch button.
-  RED.httpAdmin.get('/twitch-eventsub/helix/scopes', (_req: any, res: any) => {
-    res.json({ scopes: MOCK_SCOPES });
-  });
+  const scopes = TWITCH_SCOPES.join(' ');
 
   // The endpoint picker for the twitch-api node: every registry entry in an
   // enabled tier.
@@ -148,10 +162,11 @@ module.exports = function (RED: NodeAPI) {
 
   // --- Auth endpoints for Device Code Flow ---
 
-  RED.httpAdmin.post('/twitch-eventsub/auth/device', async (req: any, res: any) => {
-    const { client_id, scopes } = req.body;
-    if (!client_id || !scopes) {
-      res.status(400).json({ error: 'Missing client_id or scopes' });
+  const canLogin = RED.auth.needsPermission('flows.write');
+  RED.httpAdmin.post('/twitch-eventsub/auth/device', canLogin, async (req: any, res: any) => {
+    const { client_id } = req.body;
+    if (!client_id) {
+      res.status(400).json({ error: 'Missing client_id' });
       return;
     }
     try {
@@ -167,12 +182,13 @@ module.exports = function (RED: NodeAPI) {
     }
   });
 
-  RED.httpAdmin.post('/twitch-eventsub/auth/token', async (req: any, res: any) => {
+  RED.httpAdmin.post('/twitch-eventsub/auth/token', canLogin, async (req: any, res: any) => {
     const { client_id, device_code } = req.body;
     try {
       const params = new URLSearchParams({
         client_id,
         device_code,
+        scopes,
         grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
       });
       const response = await fetch('https://id.twitch.tv/oauth2/token', {
@@ -186,7 +202,16 @@ module.exports = function (RED: NodeAPI) {
         return;
       }
       const user = await fetchTwitchUser(data.access_token, client_id);
-      res.json({ ...data, twitch_user_id: user.id, twitch_user_login: user.login });
+      res.set('Cache-Control', 'no-store').json({
+        token: {
+          accessToken: data.access_token,
+          refreshToken: data.refresh_token,
+          expiresIn: data.expires_in,
+          obtainmentTimestamp: Date.now(),
+        },
+        twitch_user_id: user.id,
+        twitch_user_login: user.login,
+      });
     } catch (error) {
       res.status(500).json({ error: safeErrorMessage(error) });
     }
@@ -212,7 +237,7 @@ module.exports = function (RED: NodeAPI) {
 
   class TwitchApiConfig {
     config: TwitchApiConfigProps;
-    credentials: TwitchApiCredentials;
+    declare credentials: TwitchApiCredentials;
     apiClient?: ApiClient;
     private authProvider?: AuthProvider;
     eventsubService?: TwitchEventsubService;
@@ -229,7 +254,6 @@ module.exports = function (RED: NodeAPI) {
     constructor(config: TwitchApiConfigProps) {
       RED.nodes.createNode(this as any, config as any);
       this.config = config;
-      this.credentials = RED.nodes.getCredentials(config.id) as TwitchApiCredentials;
 
       this.on('close', (done: () => void) => {
         this.takedown().then(done);
@@ -255,17 +279,28 @@ module.exports = function (RED: NodeAPI) {
         return;
       }
 
-      const { twitch_refresh_token, twitch_client_secret } = this.credentials ?? {};
+      const { twitch_token, twitch_refresh_token, twitch_client_secret } = this.credentials;
+      const { twitch_client_id, twitch_user_id } = this.config;
 
-      if (!twitch_refresh_token || !this.config.twitch_user_id) {
+      if ((!twitch_token && !twitch_refresh_token) || !twitch_user_id) {
         this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Waiting for Twitch login…' });
         return;
       }
 
       try {
-        const authProvider = new RefreshingAuthProvider({
-          clientId: this.config.twitch_client_id,
-          clientSecret: twitch_client_secret,
+        const authProvider = twitch_client_secret
+          ? new RefreshingAuthProvider({ clientId: twitch_client_id, clientSecret: twitch_client_secret })
+          : new PublicAuthProvider(twitch_client_id, twitch_user_id);
+
+        // Register before addUserForToken, which can refresh during startup.
+        authProvider.onRefresh((userId, token) => {
+          if (userId !== twitch_user_id || !token.refreshToken) return;
+          const saved = RED.nodes.getCredentials(this.config.id) as TwitchApiCredentials;
+          if (!saved || saved.twitch_token !== this.credentials.twitch_token) return;
+          const updated = { ...saved, twitch_token: JSON.stringify(token) };
+          delete updated.twitch_refresh_token;
+          this.credentials = { ...this.credentials, twitch_token: updated.twitch_token };
+          RED.nodes.addCredentials(this.config.id, updated).catch(() => this.error('Could not save Twitch credentials'));
         });
 
         authProvider.onRefreshFailure(() => {
@@ -275,17 +310,13 @@ module.exports = function (RED: NodeAPI) {
           this.updateStatus({ fill: 'red', shape: 'ring', text: 'Token refresh failed — re-authenticate' });
         });
 
-        await authProvider.addUserForToken(
-          {
-            accessToken: '',
-            refreshToken: twitch_refresh_token,
-            expiresIn: 0,
-            obtainmentTimestamp: 0,
-          },
-          [this.config.twitch_user_id]
-        );
+        const token = twitch_token ? JSON.parse(twitch_token) : {
+          accessToken: '', refreshToken: twitch_refresh_token, expiresIn: 0, obtainmentTimestamp: 0,
+        };
+        const userId = await authProvider.addUserForToken(token, [twitch_user_id]);
+        if (userId !== twitch_user_id) throw new Error('Twitch account changed. Log in again and deploy.');
 
-        this.userId = this.config.twitch_user_id;
+        this.userId = userId;
         this.authProvider = authProvider;
         this.apiClient = new ApiClient({ authProvider });
         this.authReady = true;
@@ -322,7 +353,7 @@ module.exports = function (RED: NodeAPI) {
         const authProvider = new MockAuthProvider(
           this.config.twitch_client_id || 'mock-client-id',
           userId,
-          MOCK_SCOPES,
+          TWITCH_SCOPES,
           this.config.twitch_mock_token || undefined
         );
 
@@ -434,6 +465,7 @@ module.exports = function (RED: NodeAPI) {
   RED.nodes.registerType('twitch-api-config', TwitchApiConfig as any, {
     credentials: {
       twitch_client_secret: { type: 'password' },
+      twitch_token: { type: 'password' },
       twitch_refresh_token: { type: 'password' },
     },
   });

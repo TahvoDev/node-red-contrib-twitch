@@ -51,17 +51,25 @@ whispers:read
 
 assert.ok(TWITCH_SCOPES.size > 60, `the scope list looks truncated (${TWITCH_SCOPES.size})`)
 
-// The config node serves the exact list the Login with Twitch button sends, so
-// read it back off that endpoint rather than re-deriving it from the source.
+// Both device flow requests must send the same scopes.
 const routes = {}
 require(configDist)({
-  httpAdmin: { get: (url, handler) => { routes[url] = handler }, post() {} },
-  settings: {},
-  nodes: { createNode() {}, getCredentials: () => ({}), registerType() {} },
+  auth: { needsPermission() {} },
+  httpAdmin: { get() {}, post(url, permission, handler) { routes[url] = handler } },
+  nodes: { registerType() {} },
 })
 
-let requested
-routes['/twitch-eventsub/helix/scopes'](null, { json: (body) => { requested = body.scopes } })
+const requests = []
+global.fetch = async (url, { body }) => {
+  requests.push(body.get('scopes'))
+  return { status: 400, ok: false, json: async () => ({}) }
+}
+const res = { status() { return this }, json() {} }
+const body = { client_id: 'app', device_code: 'code' }
+routes['/twitch-eventsub/auth/device']({ body }, res)
+routes['/twitch-eventsub/auth/token']({ body }, res)
+assert.equal(requests[0], requests[1])
+const requested = requests[0].split(' ')
 
 assert.ok(Array.isArray(requested) && requested.length > 40, 'the scopes endpoint returned nothing to check')
 
