@@ -12,13 +12,14 @@ require('@d-fischer/cross-fetch').default = async (url) => {
   assert.equal(pathname, '/oauth2/token')
   refreshes.push(searchParams)
   return Response.json({
-    access_token: 'renewed', refresh_token: 'rotated', expires_in: 3600, scope: ['chat:read'],
+    access_token: 'renewed', refresh_token: 'rotated-' + refreshes.length, expires_in: 3600, scope: ['chat:read'],
   })
 }
 
 let Config
 let credentials
-require('../../dist/twitch/twitch-api-config')({
+const errors = []
+const RED = {
   auth: { needsPermission() {} },
   httpAdmin: { get() {}, post() {} },
   nodes: {
@@ -27,6 +28,7 @@ require('../../dist/twitch/twitch-api-config')({
       assert.equal(options.credentials.twitch_token.type, 'password')
     },
     createNode(node) {
+      node.error = message => errors.push(message)
       node.credentials = { ...credentials }
       node.on = node.log = node.status = () => {}
     },
@@ -36,7 +38,28 @@ require('../../dist/twitch/twitch-api-config')({
       credentials = updated
     },
   },
-})
+}
+
+// The palette receives only a subset of the host's node API.
+let disk
+let failSave = false
+const host = {
+  nodes: {
+    ...RED.nodes,
+    getCredentialKeyType: () => 'user',
+    exportCredentials: async () => ({ $: JSON.stringify(credentials) }),
+  },
+  storage: {
+    async saveCredentials(snapshot) {
+      if (failSave) throw new Error('secret storage detail')
+      disk = snapshot.$
+    },
+  },
+}
+const runtimePath = '/test/node_modules/@node-red/runtime/lib/index.js'
+require.cache[runtimePath] = { exports: { _: host } }
+require('../../dist/twitch/twitch-api-config')(RED)
+delete require.cache[runtimePath]
 
 async function connect() {
   const node = new Config({ id: 'config', twitch_client_id: 'app', twitch_user_id: '42' })
@@ -55,7 +78,9 @@ async function test() {
   await provider.refreshAccessTokenForUser('42')
   assert.equal(refreshes[0].has('client_secret'), false)
   assert.equal(refreshes[0].get('refresh_token'), 'first')
-  assert.equal(JSON.parse(credentials.twitch_token).refreshToken, 'rotated')
+  assert.equal(JSON.parse(credentials.twitch_token).refreshToken, 'rotated-1')
+  await new Promise(setImmediate)
+  credentials = JSON.parse(disk) // Restart without deploying.
   assert.equal((await (await connect()).getAnyAccessToken()).accessToken, 'renewed')
   assert.equal(refreshes.length, 1)
 
@@ -64,8 +89,27 @@ async function test() {
   assert.equal(refreshes[1].get('client_secret'), 'secret')
   assert.equal(refreshes[1].get('refresh_token'), 'legacy')
   assert.equal(credentials.twitch_client_secret, 'secret')
-  assert.equal(JSON.parse(credentials.twitch_token).refreshToken, 'rotated')
+  assert.equal(JSON.parse(credentials.twitch_token).refreshToken, 'rotated-2')
   assert.equal(credentials.twitch_refresh_token, undefined)
+  assert.deepEqual(JSON.parse(disk), credentials)
+
+  // A provider left over from a previous login must not overwrite a replacement.
+  credentials = { twitch_refresh_token: 'replacement' }
+  const previousDisk = disk
+  await provider.refreshAccessTokenForUser('42')
+  await new Promise(setImmediate)
+  assert.equal(disk, previousDisk)
+  assert.deepEqual(credentials, { twitch_refresh_token: 'replacement' })
+
+  failSave = true
+  const current = await connect()
+  assert.equal(disk, previousDisk)
+  assert.deepEqual(errors, ['Could not persist Twitch credentials. A restart may require a new login.'])
+  failSave = false
+  await current.refreshAccessTokenForUser('42')
+  await new Promise(setImmediate)
+  assert.equal(JSON.parse(credentials.twitch_token).refreshToken, 'rotated-5')
+  assert.deepEqual(JSON.parse(disk), credentials)
 }
 
 test().then(() => console.log('config auth test: ok'))

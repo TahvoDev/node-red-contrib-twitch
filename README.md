@@ -15,7 +15,7 @@ Not officially endorsed by Twitch
 2. Enter the Client ID in the Node-RED Twitch account. Leave Client Secret blank for a Public app. For a **Confidential** app, enter the secret too. App-only API operations require a Confidential app.
 3. Select **Login with Twitch**, approve the code on Twitch, save the account and deploy.
 
-Node-RED stores the tokens as password credentials. It writes refreshed credentials to disk on the next deploy. [Twitch public refresh tokens are single-use](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#device-code-grant-flow), so restarting after a refresh but before deploying may require another login.
+Node-RED stores the tokens as password credentials. After Twitch rotates a refresh token, the account saves it immediately through Node-RED’s credential store, without a deploy. This uses Node-RED’s internal credential export and storage APIs. If those APIs are unavailable or the save fails, the node logs an error. You may need to log in again after restarting because [Twitch public refresh tokens are single-use](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#device-code-grant-flow).
 
 ## Credits
 

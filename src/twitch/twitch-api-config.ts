@@ -2,6 +2,7 @@ import type { Node, NodeAPI } from 'node-red';
 import { RefreshingAuthProvider, type AuthProvider } from '@twurple/auth';
 import { ApiClient } from '@twurple/api';
 import { TwitchEventsubService } from './eventsub/twitch-eventsub-service';
+import { credentialWriter } from './credential-store';
 import { MockAuthProvider } from './mock-auth-provider';
 import { HELIX_SPECS } from './helix/specs';
 import {
@@ -148,6 +149,7 @@ class PublicAuthProvider extends RefreshingAuthProvider {
 
 module.exports = function (RED: NodeAPI) {
 
+  const writeCredentials = credentialWriter(RED);
   const scopes = TWITCH_SCOPES.join(' ');
 
   // The endpoint picker for the twitch-api node: every registry entry in an
@@ -249,6 +251,7 @@ module.exports = function (RED: NodeAPI) {
     userId?: string;
     mockServerPort?: number;
 
+    private credentialSave = Promise.resolve();
     private authInitPromise?: Promise<void>;
 
     constructor(config: TwitchApiConfigProps) {
@@ -293,14 +296,23 @@ module.exports = function (RED: NodeAPI) {
           : new PublicAuthProvider(twitch_client_id, twitch_user_id);
 
         // Register before addUserForToken, which can refresh during startup.
+        let expectedToken = twitch_token;
+        let expectedLegacy = twitch_refresh_token;
         authProvider.onRefresh((userId, token) => {
           if (userId !== twitch_user_id || !token.refreshToken) return;
-          const saved = RED.nodes.getCredentials(this.config.id) as TwitchApiCredentials;
-          if (!saved || saved.twitch_token !== this.credentials.twitch_token) return;
-          const updated = { ...saved, twitch_token: JSON.stringify(token) };
-          delete updated.twitch_refresh_token;
-          this.credentials = { ...this.credentials, twitch_token: updated.twitch_token };
-          RED.nodes.addCredentials(this.config.id, updated).catch(() => this.error('Could not save Twitch credentials'));
+          this.credentialSave = writeCredentials(async () => {
+            const saved = RED.nodes.getCredentials(this.config.id) as TwitchApiCredentials;
+            if (!saved || saved.twitch_token !== expectedToken || saved.twitch_refresh_token !== expectedLegacy) {
+              return false; // Deleted or replaced by a new login.
+            }
+            const updated = { ...saved, twitch_token: JSON.stringify(token) };
+            delete updated.twitch_refresh_token;
+            await RED.nodes.addCredentials(this.config.id, updated);
+            this.credentials = updated;
+            expectedToken = updated.twitch_token;
+            expectedLegacy = undefined;
+            return true;
+          }, () => this.error('Could not persist Twitch credentials. A restart may require a new login.'));
         });
 
         authProvider.onRefreshFailure(() => {
@@ -314,6 +326,7 @@ module.exports = function (RED: NodeAPI) {
           accessToken: '', refreshToken: twitch_refresh_token, expiresIn: 0, obtainmentTimestamp: 0,
         };
         const userId = await authProvider.addUserForToken(token, [twitch_user_id]);
+        await this.credentialSave;
         if (userId !== twitch_user_id) throw new Error('Twitch account changed. Log in again and deploy.');
 
         this.userId = userId;
@@ -411,6 +424,7 @@ module.exports = function (RED: NodeAPI) {
     }
 
     async takedown() {
+      await this.credentialSave;
       if (this.eventsubService) {
         await this.eventsubService.stop();
         this.eventsubService = undefined;
