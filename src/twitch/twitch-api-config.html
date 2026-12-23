@@ -20,13 +20,13 @@ RED.nodes.registerType('twitch-api-config', {
     return this.name;
   },
   oneditprepare: function () {
-    let pollInterval = null;
+    let timer;
+    let request;
 
     function stopPolling() {
-      if (pollInterval) {
-        clearInterval(pollInterval);
-        pollInterval = null;
-      }
+      clearTimeout(timer);
+      request?.abort();
+      request = null;
     }
 
     function setAuthStatus(text, state) {
@@ -45,8 +45,11 @@ RED.nodes.registerType('twitch-api-config', {
         return;
       }
 
-      $.ajax({
+      stopPolling();
+      request = $.ajax({
         url: 'twitch-eventsub/auth/device',
+        dataType: 'json',
+        timeout: 25000,
         type: 'POST',
         data: { client_id: clientId },
         success: function (resp) {
@@ -63,48 +66,58 @@ RED.nodes.registerType('twitch-api-config', {
           startPolling(clientId, resp.device_code, resp.interval);
         },
         error: function (xhr) {
-          RED.notify('Auth start failed: ' + xhr.responseText, 'error');
+          if (xhr.statusText !== 'abort') RED.notify('Could not start Twitch login. Try again.', 'error');
         },
       });
     });
 
     function startPolling(clientId, deviceCode, intervalSeconds) {
-      stopPolling();
-      pollInterval = setInterval(function () {
-        $.ajax({
+      let delay = Math.max(5, Number(intervalSeconds) || 5) * 1000 + 200;
+      let checks = 0;
+
+      function failed() {
+        setAuthStatus('Authentication failed', 'auth-err');
+        $('#auth-step-verify').hide();
+        $('#auth-step-login').show();
+      }
+
+      // Schedule the next check only after Twitch answers the previous one.
+      function poll() {
+        request = $.ajax({
           url: 'twitch-eventsub/auth/token',
           type: 'POST',
+          dataType: 'json',
+          timeout: 25000,
           data: { client_id: clientId, device_code: deviceCode },
           success: function (resp) {
-            if (resp.token && resp.token.refreshToken) {
-              stopPolling();
-
-              $('#node-config-input-twitch_token').val(JSON.stringify(resp.token));
-              $('#node-config-input-twitch_user_id').val(resp.twitch_user_id);
-              $('#node-config-input-twitch_user_login').val(resp.twitch_user_login);
-
-              setAuthStatus(
-                // The token is in the form and the runtime has not run with it yet,
-                // so this is not the green connected state. Deploy to connect.
-                'Authorized — deploy to connect',
-                'auth-wait'
-              );
-
-              $('#auth-step-verify').hide();
-              $('#auth-step-login').show();
+            if (!resp?.token?.refreshToken || !resp.token.accessToken ||
+                !resp.twitch_user_id || !resp.twitch_user_login) {
+              return failed();
             }
+
+            $('#node-config-input-twitch_token').val(JSON.stringify(resp.token)).trigger('change');
+            $('#node-config-input-twitch_user_id').val(resp.twitch_user_id).trigger('change');
+            $('#node-config-input-twitch_user_login').val(resp.twitch_user_login).trigger('change');
+
+            // The account is only connected once the flow is deployed.
+            setAuthStatus('Authorized as ' + resp.twitch_user_login + ' — save and deploy to connect', 'auth-wait');
+            $('#auth-step-verify').hide();
+            $('#auth-step-login').show();
           },
-          error: function (xhr) {
-            const err = JSON.parse(xhr.responseText || '{}');
-            if (err.message !== 'authorization_pending' && err.message !== 'slow_down') {
-              stopPolling();
-              setAuthStatus('Authentication failed', 'auth-err');
-              $('#auth-step-verify').hide();
-              $('#auth-step-login').show();
-            }
+          error: function (xhr, status) {
+            if (status === 'abort') return;
+            const message = xhr.responseJSON?.message;
+            if (message === 'slow_down') delay += 5000;
+            else if (message !== 'authorization_pending') return failed();
+
+            checks++;
+            setAuthStatus('Waiting for Twitch approval · checks: ' + checks, 'auth-wait');
+            timer = setTimeout(poll, delay);
           },
         });
-      }, intervalSeconds * 1000 + 200);
+      }
+
+      timer = setTimeout(poll, delay);
     }
 
     $('#node-config-dialog-cancel').click(stopPolling);
