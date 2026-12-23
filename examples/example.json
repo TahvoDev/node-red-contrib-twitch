@@ -35,8 +35,6 @@
     "type": "twitch-api-config",
     "name": "my_twitch_username",
     "broadcaster_id": "12345678",
-    "twitch_client_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    "twitch_client_secret": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    "twitch_refresh_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    "twitch_client_id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
   }
 ]
