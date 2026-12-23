@@ -13,9 +13,9 @@ Not officially endorsed by Twitch
 
 1. Register a **Confidential** app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use `http://localhost:3000` as the redirect URL.
 2. Enter the app’s **Client ID** and **Client Secret** in the Node-RED Twitch account.
-3. Select **Login with Twitch**, approve the code on Twitch, save the account and deploy.
+3. Select **Log in with Twitch**, approve the code on Twitch, save the account and deploy.
 
-If your account shows “Waiting for Twitch login” after upgrading, log in again with a Confidential app and deploy.
+Node-RED saves the client secret and refresh token on deploy. If Twitch changes the token and you restart before deploying, you may need to log in again.
 
 ## Credits
 

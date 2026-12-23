@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict')
 
 // Exercise Twurple's request serialization and refresh events without calling Twitch.
+let nextToken = 'rotated'
 let requests = 0
 const refreshes = []
 require('@d-fischer/cross-fetch').default = async (url) => {
@@ -14,11 +15,12 @@ require('@d-fischer/cross-fetch').default = async (url) => {
   assert.equal(pathname, '/oauth2/token')
   refreshes.push(searchParams)
   return Response.json({
-    access_token: 'renewed', refresh_token: 'rotated', expires_in: 3600, scope: ['chat:read'],
+    access_token: 'renewed', refresh_token: nextToken, expires_in: 3600, scope: ['chat:read'],
   })
 }
 
 let Config
+let saves = 0
 let credentials = { twitch_refresh_token: 'first' }
 require('../../dist/twitch/twitch-api-config')({
   auth: { needsPermission() {} },
@@ -27,6 +29,12 @@ require('../../dist/twitch/twitch-api-config')({
     registerType(type, ctor, options) {
       Config = ctor
       assert.equal(options.credentials.twitch_refresh_token.type, 'password')
+    },
+    getCredentials: () => credentials,
+    async addCredentials(id, updated) {
+      assert.equal(id, 'config')
+      credentials = updated
+      saves++
     },
     createNode(node) {
       node.credentials = { ...credentials }
@@ -61,6 +69,16 @@ async function test() {
   assert.equal(refreshes.length, 1)
   assert.equal(refreshes[0].get('client_secret'), 'secret')
   assert.equal(refreshes[0].get('refresh_token'), 'first')
+  assert.deepEqual(credentials, { twitch_client_secret: 'secret', twitch_refresh_token: 'rotated' })
+  await provider.refreshAccessTokenForUser('42')
+  assert.equal(refreshes[1].get('refresh_token'), 'rotated')
+  assert.equal(saves, 1)
+
+  credentials.twitch_refresh_token = 'new-login'
+  nextToken = 'late-refresh'
+  await provider.refreshAccessTokenForUser('42')
+  assert.equal(credentials.twitch_refresh_token, 'new-login')
+  assert.equal(saves, 1)
 }
 
 test().then(() => console.log('config auth test: ok'))

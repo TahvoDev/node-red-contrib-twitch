@@ -270,14 +270,26 @@ module.exports = function (RED: NodeAPI) {
           clientSecret: twitch_client_secret,
         });
 
+        // Twurple can refresh during addUserForToken. Node-RED saves credentials on deploy.
+        authProvider.onRefresh((userId, { refreshToken }) => {
+          if (userId !== this.config.twitch_user_id || !refreshToken) return;
+          const previous = this.credentials.twitch_refresh_token;
+          if (refreshToken === previous) return;
+          const saved = RED.nodes.getCredentials(this.config.id) as TwitchApiCredentials;
+          if (saved?.twitch_refresh_token !== previous) return; // Replaced by a new login.
+          this.credentials.twitch_refresh_token = refreshToken;
+          RED.nodes.addCredentials(this.config.id, { ...saved, twitch_refresh_token: refreshToken })
+            .catch(() => this.error('Could not save Twitch credentials'));
+        });
+
         authProvider.onRefreshFailure(() => {
           this.authReady = false;
           this.authProvider = undefined;
           this.apiClient = undefined;
-          this.updateStatus({ fill: 'red', shape: 'ring', text: 'Token refresh failed — re-authenticate' });
+          this.updateStatus({ fill: 'red', shape: 'ring', text: 'Log in to Twitch again' });
         });
 
-        await authProvider.addUserForToken(
+        const userId = await authProvider.addUserForToken(
           {
             accessToken: '',
             refreshToken: twitch_refresh_token,
@@ -287,12 +299,13 @@ module.exports = function (RED: NodeAPI) {
           [this.config.twitch_user_id]
         );
 
-        this.userId = this.config.twitch_user_id;
+        if (userId !== this.config.twitch_user_id) throw new Error('Twitch account changed. Log in again.');
+        this.userId = userId;
         this.authProvider = authProvider;
         this.apiClient = new ApiClient({ authProvider });
         this.authReady = true;
         this.log('Auth ready');
-        this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Authenticated, subscribing…' });
+        this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Subscribing…' });
       } catch (e: any) {
         this.updateStatus({ fill: 'red', shape: 'ring', text: `Auth failed: ${safeErrorMessage(e)}` });
         throw e;
@@ -357,7 +370,7 @@ module.exports = function (RED: NodeAPI) {
       };
 
       // Yellow until the subscription succeeds: only the dot below means connected.
-      this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Authenticated, subscribing…' });
+      this.updateStatus({ fill: 'yellow', shape: 'ring', text: 'Subscribing…' });
       await this.eventsubService.start();
       this.updateStatus({
         fill: 'green',

@@ -80,11 +80,11 @@ const editor = fs.readFileSync(editorDist, 'utf8')
 
 assert.match(editor, /this\.status/, 'the dialog no longer reads the runtime status')
 assert.match(editor, /'Not connected'/, 'the dialog has no fallback for an unpublished status')
-assert.match(editor, /\.auth-err\s*\{[^}]*#c00/, 'the red fill has no class to render')
 
 // Every fill the runtime can publish, and only green may mean connected.
 const FILL_CLASS = { green: 'auth-ok', yellow: 'auth-wait', red: 'auth-err', grey: 'auth-warn', blue: 'auth-info' }
 for (const fill of ['green', 'yellow', 'red', 'grey', 'blue']) {
+  assert.ok(editor.includes('--red-ui-node-status-colors-' + fill), 'missing theme color for ' + fill)
   assert.match(
     editor,
     new RegExp(`\\b${fill}:\\s*["']auth-[a-z]+["']`),
@@ -120,7 +120,7 @@ assert.doesNotMatch(
 )
 assert.match(
   deviceFlow,
-  /'Authentication failed',\s*'auth-err'/,
+  /'Login failed',\s*'auth-err'/,
   'device-flow failure is not shown as an error'
 )
 
