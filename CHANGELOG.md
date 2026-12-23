@@ -4,12 +4,6 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-### Changed
-- Twitch accounts now require a Confidential app. If you used a Public app, enter the new
-  Client ID and Client Secret, log in again and deploy. Local mock mode is unchanged.
-- The account warns when Twitch rotates a refresh token so you can deploy before restarting.
-
 ## [0.1.0] - 2026-10-01
 ### Security
 - Every string received from Twitch is normalized at the ingress boundary (chat and whisper text,

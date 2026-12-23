@@ -15,9 +15,7 @@ Not officially endorsed by Twitch
 2. Enter the app’s **Client ID** and **Client Secret** in the Node-RED Twitch account.
 3. Select **Login with Twitch**, approve the code on Twitch, save the account and deploy.
 
-**Upgrading from a Public app?** Replace the Client ID with the one from a Confidential app, enter its secret, and log in again before deploying. Local mock mode still works without Twitch credentials.
-
-**Deploy before restarting if the node reports a refresh token change.** [Twitch may replace refresh tokens](https://dev.twitch.tv/docs/authentication/refresh-tokens/). Node-RED updates password credentials in memory and writes them to disk on deploy. Restarting first may require another login.
+If your account shows “Waiting for Twitch login” after upgrading, log in again with a Confidential app and deploy.
 
 ## Credits
 

@@ -12,7 +12,7 @@ RED.nodes.registerType('twitch-api-config', {
   },
   credentials: {
     twitch_client_secret: { type: 'password' },
-    twitch_token: { type: 'password' },
+    twitch_refresh_token: { type: 'password' },
   },
   inputs: 0,
   outputs: 0,
@@ -76,10 +76,10 @@ RED.nodes.registerType('twitch-api-config', {
           type: 'POST',
           data: { client_id: clientId, device_code: deviceCode },
           success: function (resp) {
-            if (resp.token && resp.token.refreshToken) {
+            if (resp.refresh_token) {
               stopPolling();
 
-              $('#node-config-input-twitch_token').val(JSON.stringify(resp.token));
+              $('#node-config-input-twitch_refresh_token').val(resp.refresh_token);
               $('#node-config-input-twitch_user_id').val(resp.twitch_user_id);
               $('#node-config-input-twitch_user_login').val(resp.twitch_user_login);
 
@@ -176,7 +176,6 @@ RED.nodes.registerType('twitch-api-config', {
       Create a <b>Confidential</b> app at
       <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>
       and enter both its Client ID and Client Secret.
-      If the node reports a refresh token change, deploy before restarting to save it.
     </p>
 
     <div class="form-row">
@@ -223,7 +222,7 @@ RED.nodes.registerType('twitch-api-config', {
     <input type="hidden" id="node-config-input-twitch_user_id">
     <input type="hidden" id="node-config-input-twitch_user_login">
 
-    <input type="hidden" id="node-config-input-twitch_token">
+    <input type="hidden" id="node-config-input-twitch_refresh_token">
 
     <details style="margin-top:10px;">
       <summary>Mock server (local testing)</summary>
