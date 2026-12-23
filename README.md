@@ -11,11 +11,13 @@ Not officially endorsed by Twitch
 
 ## Connect a Twitch account
 
-1. Register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use a **Public** app with `http://localhost:3000` as the redirect URL.
-2. Enter the Client ID in the Node-RED Twitch account. Leave Client Secret blank for a Public app. For a **Confidential** app, enter the secret too. App-only API operations require a Confidential app.
+1. Register an app in the [Twitch Developer Console](https://dev.twitch.tv/console/apps). For device login you can use `http://localhost:3000` as the redirect URL.
+2. Enter the Client ID in the Node-RED Twitch account. On a server where you can protect a secret, choose a **Confidential** app and enter its Client Secret. App-only API operations require this. For a **Public** app, leave Client Secret blank.
 3. Select **Login with Twitch**, approve the code on Twitch, save the account and deploy.
 
-Node-RED stores the tokens as password credentials. After Twitch rotates a refresh token, the account saves it immediately through Node-RED’s credential store, without a deploy. This uses Node-RED’s internal credential export and storage APIs. If those APIs are unavailable or the save fails, the node logs an error. You may need to log in again after restarting because [Twitch public refresh tokens are single-use](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#device-code-grant-flow).
+**Deploy before restarting if the node reports a refresh token change.** Node-RED updates password credentials in memory and writes them to disk on deploy. Restarting first may require another login.
+
+[Public device-login refresh tokens](https://dev.twitch.tv/docs/authentication/getting-tokens-oauth/#device-code-grant-flow) are single-use. [Confidential refresh tokens](https://dev.twitch.tv/docs/authentication/refresh-tokens/) have no scheduled expiry, but Twitch can still return a replacement. A client secret does not save that replacement.
 
 ## Credits
 

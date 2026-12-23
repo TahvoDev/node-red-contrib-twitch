@@ -176,7 +176,8 @@ RED.nodes.registerType('twitch-api-config', {
       Create an app at
       <a href="https://dev.twitch.tv/console/apps" target="_blank" rel="noopener">dev.twitch.tv/console/apps</a>
       and enter its Client ID. Leave Client Secret blank for a Public app.
-      For a Confidential app, enter its Client Secret.
+      On a server that can protect a secret, use a Confidential app and enter its Client Secret.
+      If the node reports a refresh token change, deploy before restarting to save it.
     </p>
 
     <div class="form-row">
